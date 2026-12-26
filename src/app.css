@@ -1,0 +1,226 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+/* OpenGov IL — Design Tokens & Tailwind v4 @theme
+ * Standalone open-source Israeli open government data explorer
+ * Dark-mode utility-first (Raycast / Linear craft), trilingual HE (RTL) / EN (LTR) / AR (RTL)
+ */
+
+@theme {
+	/* Backgrounds */
+	--color-bg-canvas: #0B0C0E;
+	--color-bg-surface: #121418;
+	--color-bg-elevated: #191C22;
+	--color-bg-hover: #1F232B;
+	--color-bg-active: #252A34;
+	--color-bg-input: #0F1115;
+	--color-bg-map: #0D1014;
+
+	/* Borders */
+	--color-border-subtle: #1E222B;
+	--color-border-default: #282D38;
+	--color-border-strong: #596275;
+	--color-border-focus: #5B9AFF;
+
+	/* Text */
+	--color-text-primary: #F3F4F6;
+	--color-text-secondary: #A3AAB8;
+	--color-text-muted: #828A9A;
+	--color-text-inverse: #0B0C0E;
+
+	/* Accent */
+	--color-accent: #5B9AFF;
+	--color-accent-hover: #79ADFF;
+
+	/* Semantic */
+	--color-valid: #34D399;
+	--color-caution: #F5B841;
+	--color-danger: #F87171;
+	--color-info: #60A5FA;
+
+	/* Israeli License Plate */
+	--color-plate-strip: #D4A72C;
+	--color-plate-ink: #0B0C0E;
+	--color-plate-bg: #16181D;
+	--color-plate-border: #3D3520;
+	--color-plate-il: #2E5EAA;
+
+	/* Fonts */
+	--font-sans: 'IBM Plex Sans', 'IBM Plex Sans Hebrew', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+	/* Radii */
+	--radius-xs: 4px;
+	--radius-sm: 6px;
+	--radius-md: 8px;
+	--radius-lg: 10px;
+}
+
+:root {
+	color-scheme: dark;
+
+	--bg-canvas: #0B0C0E;
+	--bg-surface: #121418;
+	--bg-elevated: #191C22;
+	--bg-hover: #1F232B;
+	--bg-active: #252A34;
+	--bg-input: #0F1115;
+	--bg-map: #0D1014;
+
+	--border-subtle: #1E222B;
+	--border-default: #282D38;
+	--border-strong: #596275;
+	--border-focus: #5B9AFF;
+
+	--text-primary: #F3F4F6;
+	--text-secondary: #A3AAB8;
+	--text-muted: #828A9A;
+	--text-inverse: #0B0C0E;
+
+	--accent: #5B9AFF;
+	--accent-hover: #79ADFF;
+	--accent-subtle: rgba(91, 154, 255, 0.12);
+	--accent-border: rgba(91, 154, 255, 0.32);
+
+	--valid: #34D399;
+	--valid-bg: rgba(52, 211, 153, 0.10);
+	--valid-border: rgba(52, 211, 153, 0.30);
+
+	--caution: #F5B841;
+	--caution-bg: rgba(245, 184, 65, 0.10);
+	--caution-border: rgba(245, 184, 65, 0.32);
+
+	--danger: #F87171;
+	--danger-bg: rgba(248, 113, 113, 0.11);
+	--danger-border: rgba(248, 113, 113, 0.34);
+
+	--info: #60A5FA;
+	--info-bg: rgba(96, 165, 250, 0.10);
+	--info-border: rgba(96, 165, 250, 0.30);
+
+	--plate-strip: #D4A72C;
+	--plate-ink: #0B0C0E;
+	--plate-bg: #16181D;
+	--plate-border: #3D3520;
+	--plate-il: #2E5EAA;
+
+	--map-shelter: #5B9AFF;
+	--map-ev: #34D399;
+	--map-antenna: #F5B841;
+	--map-transit: #C084FC;
+
+	--font-sans: 'IBM Plex Sans', 'IBM Plex Sans Hebrew', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+	--header-h: 52px;
+	--rail-w: 364px;
+	--touch-min: 44px;
+	--ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+html[lang="he"] {
+	--font-sans: 'IBM Plex Sans Hebrew', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+html[lang="ar"] {
+	--font-sans: 'IBM Plex Sans Arabic', 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+html, body {
+	background-color: var(--bg-canvas);
+	color: var(--text-primary);
+	font-family: var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+	min-block-size: 100dvh;
+	margin: 0;
+}
+
+/* Tabular numbers & LTR isolation for codes, plates, chips, flight numbers, timestamps */
+.tabular {
+	font-family: var(--font-mono);
+	font-variant-numeric: tabular-nums;
+	direction: ltr;
+	unicode-bidi: isolate;
+}
+
+/* Mirror directional chevrons in RTL */
+html[dir="rtl"] .rtl-flip {
+	transform: scaleX(-1);
+}
+
+/* Logical focus ring */
+:where(a, button, input, select, summary, [tabindex]):focus-visible {
+	outline: 2px solid var(--border-focus);
+	outline-offset: 2px;
+}
+
+/* Desktop-only keyboard shortcut cues */
+.kbd-cue {
+	display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+	.kbd-cue {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-inline-size: 20px;
+		block-size: 20px;
+		padding-inline: 5px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--text-muted);
+		background: var(--bg-elevated);
+		border: 1px solid var(--border-default);
+		border-radius: 4px;
+	}
+}
+
+/* Workbench split layout */
+.workbench-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	min-block-size: calc(100dvh - var(--header-h));
+}
+
+@media (min-width: 1024px) {
+	.workbench-grid {
+		grid-template-columns: var(--rail-w) minmax(0, 1fr);
+	}
+	.workbench-rail {
+		position: sticky;
+		inset-block-start: var(--header-h);
+		block-size: calc(100dvh - var(--header-h));
+		overflow-y: auto;
+		border-inline-end: 1px solid var(--border-subtle);
+	}
+}
+
+/* Subtle dark Leaflet overrides */
+.leaflet-container {
+	background: var(--bg-map);
+	font-family: var(--font-sans);
+}
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+	background: var(--bg-elevated);
+	color: var(--text-primary);
+	border: 1px solid var(--border-default);
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}
+
+.no-scrollbar {
+	scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+	display: none;
+}
