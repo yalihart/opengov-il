@@ -121,10 +121,13 @@ export interface VehicleDossier {
 	};
 	ownershipHistory: OwnershipEntry[];
 	recalls: VehicleRecall[];
-	disabledTag?: {
-		issueDate?: string;
-		tagType?: number;
-	};
+	/**
+	 * Disabled parking tag (MoT registry c8b9f9c8-...). Always populated by lookupVehicleCore.
+	 * `unavailable` means the registry could not be checked and must never be shown as "no tag".
+	 */
+	disabledTag?: DisabledTagInfo;
+	/** True when the plate was found only in the disabled-tag registry, not in any MoT vehicle table. */
+	disabledTagOnly?: boolean;
 	importerPrice?: ImporterPriceInfo;
 	photo?: ReferencePhoto | null;
 	verdict: VehicleVerdict;
@@ -135,6 +138,16 @@ export interface VehicleDossier {
 		latencyMs: number;
 	}>;
 	rawRecords: Record<string, unknown>;
+}
+
+export type DisabledTagStatus = 'active' | 'none' | 'unavailable';
+
+export interface DisabledTagInfo {
+	status: DisabledTagStatus;
+	/** Issue date (TAARICH HAFAKAT TAG) formatted as YYYY-MM-DD. */
+	issueDate?: string;
+	/** Raw SUG TAV code: 1 = Regular, 2 = Wheelchair. */
+	tagType?: number;
 }
 
 export interface PledgeRecord {
@@ -208,8 +221,67 @@ function formatYearMonth(v: unknown): string {
 function formatCompactDate(v: unknown): string {
 	const s = asStr(v);
 	if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-	if (s.includes('T')) return s.slice(0, 10);
+	if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
 	return s;
+}
+
+/** Read a field that may appear with spaces or underscores in its name. */
+function pickField(row: Record<string, unknown>, ...names: string[]): unknown {
+	for (const name of names) {
+		if (row[name] !== undefined && row[name] !== null && row[name] !== '') return row[name];
+	}
+	return undefined;
+}
+
+const DISABLED_TAG_LABEL = 'Disabled Tag';
+
+/**
+ * Query the MoT disabled parking tag registry for a plate.
+ * Never throws: failures are reported as `unavailable` so callers can distinguish them from "no tag".
+ */
+async function fetchDisabledTag(numPlate: number): Promise<{
+	status: DisabledTagStatus;
+	row: Record<string, unknown> | null;
+	latencyMs: number;
+}> {
+	try {
+		const res = await datastoreSearch({
+			resourceId: RESOURCES.VEHICLE_DISABLED_TAG,
+			filters: { 'MISPAR RECHEV': numPlate },
+			limit: 1,
+			timeoutMs: 6000,
+			cacheTtlMs: TTL.VEHICLE,
+		});
+		const row = res.records[0] ?? null;
+		return { status: row ? 'active' : 'none', row, latencyMs: res.latencyMs };
+	} catch {
+		return { status: 'unavailable', row: null, latencyMs: 0 };
+	}
+}
+
+function disabledTagInfoFromRow(
+	status: DisabledTagStatus,
+	row: Record<string, unknown> | null,
+): DisabledTagInfo {
+	if (status !== 'active' || !row) return { status };
+	const issue = pickField(row, 'TAARICH HAFAKAT TAG', 'TAARICH_HAFAKAT_TAG');
+	return {
+		status: 'active',
+		issueDate: formatCompactDate(issue) || undefined,
+		tagType: asNum(pickField(row, 'SUG TAV', 'SUG_TAV')),
+	};
+}
+
+function disabledTagSourceEntry(
+	status: DisabledTagStatus,
+	latencyMs: number,
+): VehicleDossier['sourcesChecked'][number] {
+	return {
+		id: RESOURCES.VEHICLE_DISABLED_TAG,
+		label: DISABLED_TAG_LABEL,
+		status: status === 'active' ? 'ok' : status === 'none' ? 'empty' : 'error',
+		latencyMs,
+	};
 }
 
 /**
@@ -240,10 +312,10 @@ export function computeVehicleVerdict(params: {
 	const allOwnershipStrings = [
 		params.ownership ?? '',
 		params.originality ?? '',
-		...params.ownershipHistory.map((o) => o.type)
+		...params.ownershipHistory.map((o) => o.type),
 	];
 	const hasFormerRentalOrLeasing = allOwnershipStrings.some((s) =>
-		leasingTokens.some((tok) => s.includes(tok))
+		leasingTokens.some((tok) => s.includes(tok)),
 	);
 
 	// Distinct non-dealer ownership periods
@@ -257,7 +329,7 @@ export function computeVehicleVerdict(params: {
 		isOffRoadOrCancelled: params.isOffRoadOrCancelled,
 		offRoadReason: params.offRoadReason,
 		hasFormerRentalOrLeasing,
-		ownershipCount: nonDealerHistory.length
+		ownershipCount: nonDealerHistory.length,
 	};
 }
 
@@ -277,6 +349,9 @@ export function buildVehicleDossier(params: {
 	ownershipRows?: Record<string, unknown>[];
 	recallRows?: Record<string, unknown>[];
 	disabledTagRow?: Record<string, unknown> | null;
+	/** Explicit status; inferred from disabledTagRow when omitted. */
+	disabledTagStatus?: DisabledTagStatus;
+	disabledTagOnly?: boolean;
 	importerPriceRow?: Record<string, unknown> | null;
 	photo?: ReferencePhoto | null;
 	sourcesChecked: VehicleDossier['sourcesChecked'];
@@ -290,7 +365,7 @@ export function buildVehicleDossier(params: {
 	const ownershipHistory: OwnershipEntry[] = (params.ownershipRows ?? [])
 		.map((r) => ({
 			date: formatYearMonth(r.baalut_dt),
-			type: asStr(r.baalut)
+			type: asStr(r.baalut),
 		}))
 		.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -299,23 +374,26 @@ export function buildVehicleDossier(params: {
 		type: asStr(r.SUG_RECALL),
 		faultType: asStr(r.SUG_TAKALA),
 		description: asStr(r.TEUR_TAKALA),
-		openDate: formatCompactDate(r.TAARICH_PTICHA)
+		openDate: formatCompactDate(r.TAARICH_PTICHA),
 	}));
 
 	const testExpiryDate = formatCompactDate(p.tokef_dt) || undefined;
 	const ownership = asStr(p.baalut) || undefined;
 	const originality = asStr(params.privateHistory?.mkoriut_nm) || asStr(p.mkoriut_nm) || undefined;
 
+	const disabledTagStatus: DisabledTagStatus =
+		params.disabledTagStatus ?? (params.disabledTagRow ? 'active' : 'none');
+
 	const verdict = computeVehicleVerdict({
 		testExpiryDate,
 		recalls,
-		hasDisabledTag: Boolean(params.disabledTagRow),
+		hasDisabledTag: disabledTagStatus === 'active',
 		isOffRoadOrCancelled: params.isOffRoadOrCancelled,
 		offRoadReason: params.offRoadReason,
 		ownership,
 		originality,
 		ownershipHistory,
-		now: params.now
+		now: params.now,
 	});
 
 	const w = params.wltp;
@@ -326,7 +404,8 @@ export function buildVehicleDossier(params: {
 	return {
 		plate,
 		formattedPlate,
-		found: Boolean(params.primary),
+		found: Boolean(params.primary) || Boolean(params.disabledTagOnly),
+		disabledTagOnly: params.disabledTagOnly || undefined,
 		source: params.source,
 		sourceResourceId: params.sourceResourceId,
 		core: {
@@ -355,7 +434,7 @@ export function buildVehicleDossier(params: {
 			engineCc: asNum(p.nefach_manoa),
 			horsepower: asNum(p.hespek),
 			seats: asNum(p.mispar_mekomot),
-			cancelDate: formatCompactDate(p.bitul_dt) || undefined
+			cancelDate: formatCompactDate(p.bitul_dt) || undefined,
 		},
 		wltp: w
 			? {
@@ -379,7 +458,7 @@ export function buildVehicleDossier(params: {
 					laneAssist: asBoolInd(w.bakarat_stiya_menativ_ind),
 					adaptiveCruise: asBoolInd(w.bakarat_shyut_adaptivit_ind),
 					blindSpot: asBoolInd(w.zihuy_beshetah_nistar_ind),
-					rearCamera: asBoolInd(w.matzlemat_reverse_ind)
+					rearCamera: asBoolInd(w.matzlemat_reverse_ind),
 				}
 			: undefined,
 		continuation: c
@@ -388,7 +467,7 @@ export function buildVehicleDossier(params: {
 					frontTireLoad: asNum(c.kod_omes_tzmig_kidmi),
 					rearTireLoad: asNum(c.kod_omes_tzmig_ahori),
 					frontTireSpeed: asStr(c.kod_mehirut_tzmig_kidmi) || undefined,
-					rearTireSpeed: asStr(c.kod_mehirut_tzmig_ahori) || undefined
+					rearTireSpeed: asStr(c.kod_mehirut_tzmig_ahori) || undefined,
 				}
 			: undefined,
 		privateHistory: h
@@ -399,37 +478,34 @@ export function buildVehicleDossier(params: {
 					structureChange: asBoolInd(h.shinui_mivne_ind),
 					lpgConversion: asBoolInd(h.gapam_ind),
 					colorChange: asBoolInd(h.shnui_zeva_ind),
-					tireChange: asBoolInd(h.shinui_zmig_ind)
+					tireChange: asBoolInd(h.shinui_zmig_ind),
 				}
 			: undefined,
 		ownershipHistory,
 		recalls,
-		disabledTag: params.disabledTagRow
-			? {
-					issueDate: formatCompactDate(params.disabledTagRow['TAARICH HAFAKAT TAG']) || undefined,
-					tagType: asNum(params.disabledTagRow['SUG TAV'])
-				}
-			: undefined,
+		disabledTag: disabledTagInfoFromRow(disabledTagStatus, params.disabledTagRow ?? null),
 		importerPrice:
 			imp && asNum(imp.mehir)
 				? {
 						priceNis: asNum(imp.mehir)!,
 						importerName: asStr(imp.shem_yevuan),
 						commercialName: asStr(imp.kinuy_mishari) || undefined,
-						year: asNum(imp.shnat_yitzur)
+						year: asNum(imp.shnat_yitzur),
 					}
 				: undefined,
 		photo: params.photo ?? null,
 		verdict,
 		sourcesChecked: params.sourcesChecked,
-		rawRecords: params.rawRecords
+		rawRecords: params.rawRecords,
 	};
 }
 
 /**
  * Fast single-resource autocomplete lookup for a 7–8 digit plate (<300ms warm).
  */
-export async function autocompleteVehiclePlate(rawPlate: string): Promise<VehicleAutocompleteItem | null> {
+export async function autocompleteVehiclePlate(
+	rawPlate: string,
+): Promise<VehicleAutocompleteItem | null> {
 	const digits = extractDigits(rawPlate);
 	if (digits.length < 7 || digits.length > 8) return null;
 
@@ -439,7 +515,7 @@ export async function autocompleteVehiclePlate(rawPlate: string): Promise<Vehicl
 			filters: { mispar_rechev: Number(digits) },
 			limit: 1,
 			timeoutMs: 4000,
-			cacheTtlMs: TTL.AUTOCOMPLETE
+			cacheTtlMs: TTL.AUTOCOMPLETE,
 		});
 		const r = res.records[0];
 		if (!r) return null;
@@ -453,7 +529,7 @@ export async function autocompleteVehiclePlate(rawPlate: string): Promise<Vehicl
 			year: asNum(r.shnat_yitzur),
 			color: asStr(r.tzeva_rechev) || undefined,
 			fuel: asStr(r.sug_delek_nm) || undefined,
-			makeKey: detectMakeKey(make)
+			makeKey: detectMakeKey(make),
 		};
 	} catch {
 		return null;
@@ -477,9 +553,32 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 			sourceResourceId: RESOURCES.VEHICLE_MAIN,
 			isOffRoadOrCancelled: false,
 			sourcesChecked,
-			rawRecords
+			rawRecords,
 		});
 	}
+
+	// Disabled parking tag registry runs in parallel with the vehicle registries so it is
+	// available on the SSR first paint. fetchDisabledTag never rejects.
+	const disabledPromise = fetchDisabledTag(numPlate);
+
+	const withDisabledTag = async (
+		base: Parameters<typeof buildVehicleDossier>[0],
+	): Promise<VehicleDossier> => {
+		const tag = await disabledPromise;
+		sourcesChecked.push(disabledTagSourceEntry(tag.status, tag.latencyMs));
+		if (tag.row) rawRecords[DISABLED_TAG_LABEL] = tag.row;
+		const disabledTagOnly = !base.primary && tag.status === 'active';
+		return buildVehicleDossier({
+			...base,
+			source: disabledTagOnly ? 'Disabled Tag Registry' : base.source,
+			sourceResourceId: disabledTagOnly ? RESOURCES.VEHICLE_DISABLED_TAG : base.sourceResourceId,
+			disabledTagRow: tag.row,
+			disabledTagStatus: tag.status,
+			disabledTagOnly,
+			sourcesChecked,
+			rawRecords,
+		});
+	};
 
 	// Step 1: Try Main Private/Commercial first (covers ~90% of lookups in 1 hop)
 	try {
@@ -488,28 +587,33 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 			filters: { mispar_rechev: numPlate },
 			limit: 1,
 			timeoutMs: 6000,
-			cacheTtlMs: TTL.VEHICLE
+			cacheTtlMs: TTL.VEHICLE,
 		});
 		sourcesChecked.push({
 			id: RESOURCES.VEHICLE_MAIN,
 			label: 'MoT Main',
 			status: mainRes.records.length > 0 ? 'ok' : 'empty',
-			latencyMs: mainRes.latencyMs
+			latencyMs: mainRes.latencyMs,
 		});
 		if (mainRes.records[0]) {
 			rawRecords.main = mainRes.records[0];
-			return buildVehicleDossier({
+			return withDisabledTag({
 				plate: digits,
 				primary: mainRes.records[0],
 				source: 'MoT Private & Commercial',
 				sourceResourceId: RESOURCES.VEHICLE_MAIN,
 				isOffRoadOrCancelled: false,
 				sourcesChecked,
-				rawRecords
+				rawRecords,
 			});
 		}
 	} catch {
-		sourcesChecked.push({ id: RESOURCES.VEHICLE_MAIN, label: 'MoT Main', status: 'error', latencyMs: 0 });
+		sourcesChecked.push({
+			id: RESOURCES.VEHICLE_MAIN,
+			label: 'MoT Main',
+			status: 'error',
+			latencyMs: 0,
+		});
 	}
 
 	// Step 2: Parallel fan-out to Motorcycles, Public, Personal Import, Heavy, and Off-road/Cancelled/Inactive
@@ -520,15 +624,65 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 		offRoad: boolean;
 		reason?: string;
 	}> = [
-		{ id: RESOURCES.VEHICLE_MOTORCYCLES, label: 'Motorcycles', filterVal: numPlate, offRoad: false },
-		{ id: RESOURCES.VEHICLE_PUBLIC, label: 'Public Transport', filterVal: numPlate, offRoad: false },
-		{ id: RESOURCES.VEHICLE_PERSONAL_IMPORT, label: 'Personal Import', filterVal: numPlate, offRoad: false },
-		{ id: RESOURCES.VEHICLE_HEAVY, label: 'Heavy Vehicles', filterVal: numPlate, offRoad: false },
-		{ id: RESOURCES.VEHICLE_OFFROAD_FINAL, label: 'Off-Road (Final)', filterVal: numPlate, offRoad: true, reason: 'ביטול סופי' },
-		{ id: RESOURCES.VEHICLE_OFFROAD_1016, label: 'Off-Road (2010–2016)', filterVal: digits, offRoad: true, reason: 'ביטול סופי (2010–2016)' },
-		{ id: RESOURCES.VEHICLE_OFFROAD_0009, label: 'Off-Road (2000–2009)', filterVal: digits, offRoad: true, reason: 'ביטול סופי (2000–2009)' },
-		{ id: RESOURCES.VEHICLE_INACTIVE_DEGEM, label: 'Inactive (With Model)', filterVal: numPlate, offRoad: true, reason: 'לא פעיל' },
-		{ id: RESOURCES.VEHICLE_INACTIVE_NODEGEM, label: 'Inactive (No Model)', filterVal: numPlate, offRoad: true, reason: 'לא פעיל' }
+		{
+			id: RESOURCES.VEHICLE_MOTORCYCLES,
+			label: 'Motorcycles',
+			filterVal: numPlate,
+			offRoad: false,
+		},
+		{
+			id: RESOURCES.VEHICLE_PUBLIC,
+			label: 'Public Transport',
+			filterVal: numPlate,
+			offRoad: false,
+		},
+		{
+			id: RESOURCES.VEHICLE_PERSONAL_IMPORT,
+			label: 'Personal Import',
+			filterVal: numPlate,
+			offRoad: false,
+		},
+		{
+			id: RESOURCES.VEHICLE_HEAVY,
+			label: 'Heavy Vehicles',
+			filterVal: numPlate,
+			offRoad: false,
+		},
+		{
+			id: RESOURCES.VEHICLE_OFFROAD_FINAL,
+			label: 'Off-Road (Final)',
+			filterVal: numPlate,
+			offRoad: true,
+			reason: 'ביטול סופי',
+		},
+		{
+			id: RESOURCES.VEHICLE_OFFROAD_1016,
+			label: 'Off-Road (2010–2016)',
+			filterVal: digits,
+			offRoad: true,
+			reason: 'ביטול סופי (2010–2016)',
+		},
+		{
+			id: RESOURCES.VEHICLE_OFFROAD_0009,
+			label: 'Off-Road (2000–2009)',
+			filterVal: digits,
+			offRoad: true,
+			reason: 'ביטול סופי (2000–2009)',
+		},
+		{
+			id: RESOURCES.VEHICLE_INACTIVE_DEGEM,
+			label: 'Inactive (With Model)',
+			filterVal: numPlate,
+			offRoad: true,
+			reason: 'לא פעיל',
+		},
+		{
+			id: RESOURCES.VEHICLE_INACTIVE_NODEGEM,
+			label: 'Inactive (No Model)',
+			filterVal: numPlate,
+			offRoad: true,
+			reason: 'לא פעיל',
+		},
 	];
 
 	const results = await Promise.allSettled(
@@ -538,9 +692,9 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 				filters: { mispar_rechev: spec.filterVal },
 				limit: 1,
 				timeoutMs: 6000,
-				cacheTtlMs: TTL.VEHICLE
-			}).then((r) => ({ spec, res: r }))
-		)
+				cacheTtlMs: TTL.VEHICLE,
+			}).then((r) => ({ spec, res: r })),
+		),
 	);
 
 	for (let i = 0; i < results.length; i++) {
@@ -552,11 +706,11 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 				id: spec.id,
 				label: spec.label,
 				status: rec ? 'ok' : 'empty',
-				latencyMs: outcome.value.res.latencyMs
+				latencyMs: outcome.value.res.latencyMs,
 			});
 			if (rec) {
 				rawRecords[spec.label] = rec;
-				return buildVehicleDossier({
+				return withDisabledTag({
 					plate: digits,
 					primary: rec,
 					source: spec.label,
@@ -564,22 +718,28 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
 					isOffRoadOrCancelled: spec.offRoad || Boolean(rec.bitul_dt),
 					offRoadReason: spec.reason || asStr(rec.bitul_nm) || undefined,
 					sourcesChecked,
-					rawRecords
+					rawRecords,
 				});
 			}
 		} else {
-			sourcesChecked.push({ id: spec.id, label: spec.label, status: 'error', latencyMs: 0 });
+			sourcesChecked.push({
+				id: spec.id,
+				label: spec.label,
+				status: 'error',
+				latencyMs: 0,
+			});
 		}
 	}
 
-	return buildVehicleDossier({
+	// Not in any MoT vehicle table: still report the plate if it holds a disabled tag.
+	return withDisabledTag({
 		plate: digits,
 		primary: null,
 		source: 'not_found',
 		sourceResourceId: RESOURCES.VEHICLE_MAIN,
 		isOffRoadOrCancelled: false,
 		sourcesChecked,
-		rawRecords
+		rawRecords,
 	});
 }
 
@@ -589,6 +749,9 @@ export async function lookupVehicleCore(rawPlate: string): Promise<VehicleDossie
  */
 export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise<VehicleDossier> {
 	if (!coreDossier.found) return coreDossier;
+	// The disabled tag was already resolved by lookupVehicleCore; only retry if that check failed.
+	const coreTag = coreDossier.disabledTag;
+	const refetchDisabledTag = !coreTag || coreTag.status === 'unavailable';
 	const numPlate = Number(coreDossier.plate);
 	const { tozeretCd, degemCd, year, sugDegem, make, commercialName, model } = coreDossier.core;
 
@@ -598,7 +761,7 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 				tozeret_cd: tozeretCd!,
 				degem_cd: degemCd!,
 				shnat_yitzur: year!,
-				...(sugDegem ? { sug_degem: sugDegem } : {})
+				...(sugDegem ? { sug_degem: sugDegem } : {}),
 			}
 		: {};
 
@@ -610,7 +773,7 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 		ownerHistOutcome,
 		contOutcome,
 		priceOutcome,
-		photoOutcome
+		photoOutcome,
 	] = await Promise.allSettled([
 		hasModelKeys
 			? datastoreSearch({
@@ -618,7 +781,7 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 					filters: modelFilters,
 					limit: 1,
 					timeoutMs: 6500,
-					cacheTtlMs: TTL.VEHICLE
+					cacheTtlMs: TTL.VEHICLE,
 				})
 			: Promise.resolve(null),
 		datastoreSearch({
@@ -626,35 +789,37 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 			filters: { MISPAR_RECHEV: numPlate },
 			limit: 20,
 			timeoutMs: 6500,
-			cacheTtlMs: TTL.VEHICLE
+			cacheTtlMs: TTL.VEHICLE,
 		}),
-		datastoreSearch({
-			resourceId: RESOURCES.VEHICLE_DISABLED_TAG,
-			filters: { 'MISPAR RECHEV': numPlate },
-			limit: 1,
-			timeoutMs: 6500,
-			cacheTtlMs: TTL.VEHICLE
-		}),
+		refetchDisabledTag
+			? datastoreSearch({
+					resourceId: RESOURCES.VEHICLE_DISABLED_TAG,
+					filters: { 'MISPAR RECHEV': numPlate },
+					limit: 1,
+					timeoutMs: 6500,
+					cacheTtlMs: TTL.VEHICLE,
+				})
+			: Promise.resolve(null),
 		datastoreSearch({
 			resourceId: RESOURCES.VEHICLE_PRIVATE_HISTORY,
 			filters: { mispar_rechev: numPlate },
 			limit: 1,
 			timeoutMs: 6500,
-			cacheTtlMs: TTL.VEHICLE
+			cacheTtlMs: TTL.VEHICLE,
 		}),
 		datastoreSearch({
 			resourceId: RESOURCES.VEHICLE_OWNERSHIP_HISTORY,
 			filters: { mispar_rechev: numPlate },
 			limit: 30,
 			timeoutMs: 6500,
-			cacheTtlMs: TTL.VEHICLE
+			cacheTtlMs: TTL.VEHICLE,
 		}),
 		datastoreSearch({
 			resourceId: RESOURCES.VEHICLE_CONTINUATION,
 			filters: { mispar_rechev: numPlate },
 			limit: 1,
 			timeoutMs: 6500,
-			cacheTtlMs: TTL.VEHICLE
+			cacheTtlMs: TTL.VEHICLE,
 		}),
 		hasModelKeys
 			? datastoreSearch({
@@ -662,19 +827,24 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 					filters: modelFilters,
 					limit: 1,
 					timeoutMs: 6500,
-					cacheTtlMs: TTL.VEHICLE
+					cacheTtlMs: TTL.VEHICLE,
 				})
 			: Promise.resolve(null),
-		lookupVehiclePhoto(make, commercialName, model, year)
+		lookupVehiclePhoto(make, commercialName, model, year),
 	]);
 
-	const sourcesChecked = [...coreDossier.sourcesChecked];
+	// Drop the failed core disabled-tag entry when retrying so the source pills don't show it twice.
+	const sourcesChecked = coreDossier.sourcesChecked.filter(
+		(src) => !(refetchDisabledTag && src.id === RESOURCES.VEHICLE_DISABLED_TAG),
+	);
 	const rawRecords = { ...coreDossier.rawRecords };
 
 	const track = (
 		id: string,
 		label: string,
-		outcome: PromiseSettledResult<Awaited<ReturnType<typeof datastoreSearch<Record<string, unknown>>>> | null>
+		outcome: PromiseSettledResult<Awaited<
+			ReturnType<typeof datastoreSearch<Record<string, unknown>>>
+		> | null>,
 	): Record<string, unknown>[] => {
 		if (outcome.status === 'fulfilled') {
 			if (!outcome.value) return [];
@@ -683,7 +853,7 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 				id,
 				label,
 				status: recs.length > 0 ? 'ok' : 'empty',
-				latencyMs: outcome.value.latencyMs
+				latencyMs: outcome.value.latencyMs,
 			});
 			if (recs.length > 0) {
 				rawRecords[label] = recs.length === 1 ? recs[0] : recs;
@@ -696,15 +866,43 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 
 	const wltpRows = track(RESOURCES.VEHICLE_WLTP, 'WLTP', wltpOutcome);
 	const recallRows = track(RESOURCES.VEHICLE_RECALLS, 'Recalls', recallsOutcome);
-	const disabledRows = track(RESOURCES.VEHICLE_DISABLED_TAG, 'Disabled Tag', disabledOutcome);
+	let disabledRows: Record<string, unknown>[];
+	let disabledStatus: DisabledTagStatus;
+	if (refetchDisabledTag) {
+		disabledRows = track(RESOURCES.VEHICLE_DISABLED_TAG, DISABLED_TAG_LABEL, disabledOutcome);
+		disabledStatus =
+			disabledOutcome.status === 'rejected'
+				? 'unavailable'
+				: disabledRows.length > 0
+					? 'active'
+					: 'none';
+	} else {
+		// Keep the core result (and its raw record / source entry) untouched.
+		disabledRows = [];
+		disabledStatus = coreTag!.status;
+	}
 	const privHistRows = track(RESOURCES.VEHICLE_PRIVATE_HISTORY, 'Private History', privHistOutcome);
-	const ownerHistRows = track(RESOURCES.VEHICLE_OWNERSHIP_HISTORY, 'Ownership History', ownerHistOutcome);
+	const ownerHistRows = track(
+		RESOURCES.VEHICLE_OWNERSHIP_HISTORY,
+		'Ownership History',
+		ownerHistOutcome,
+	);
 	const contRows = track(RESOURCES.VEHICLE_CONTINUATION, 'Continuation', contOutcome);
 	const priceRows = track(RESOURCES.VEHICLE_IMPORTER_PRICE, 'Importer Price', priceOutcome);
 
 	const photo = photoOutcome.status === 'fulfilled' ? photoOutcome.value : null;
 
-	const primaryRaw = Object.values(coreDossier.rawRecords)[0] as Record<string, unknown> | undefined;
+	// Pick the primary vehicle record by its source label; never fall back to a secondary
+	// record such as the disabled tag (which may be the only raw record for tag-only plates).
+	const primaryKey =
+		coreDossier.source === 'MoT Private & Commercial' ? 'main' : coreDossier.source;
+	const primaryCandidate = coreDossier.disabledTagOnly
+		? undefined
+		: coreDossier.rawRecords[primaryKey];
+	const primaryRaw =
+		primaryCandidate && !Array.isArray(primaryCandidate)
+			? (primaryCandidate as Record<string, unknown>)
+			: undefined;
 
 	return buildVehicleDossier({
 		plate: coreDossier.plate,
@@ -718,11 +916,16 @@ export async function enrichVehicleDossier(coreDossier: VehicleDossier): Promise
 		privateHistory: privHistRows[0] ?? null,
 		ownershipRows: ownerHistRows,
 		recallRows,
-		disabledTagRow: disabledRows[0] ?? null,
+		disabledTagRow: refetchDisabledTag
+			? (disabledRows[0] ?? null)
+			: ((coreDossier.rawRecords[DISABLED_TAG_LABEL] as Record<string, unknown> | undefined) ??
+				null),
+		disabledTagStatus: disabledStatus,
+		disabledTagOnly: coreDossier.disabledTagOnly,
 		importerPriceRow: priceRows[0] ?? null,
 		photo,
 		sourcesChecked,
-		rawRecords
+		rawRecords,
 	});
 }
 
@@ -739,7 +942,7 @@ export async function lookupPledgeById(rawId: string): Promise<PledgeRecord | nu
 		filters: { 'מזהה משכון': Number(digits) },
 		limit: 1,
 		timeoutMs: 7000,
-		cacheTtlMs: TTL.VEHICLE
+		cacheTtlMs: TTL.VEHICLE,
 	});
 
 	const r = res.records[0];
@@ -755,6 +958,6 @@ export async function lookupPledgeById(rawId: string): Promise<PledgeRecord | nu
 		assetRegistrationDate: asStr(r['תאריך רישום נכס']),
 		assetRemovalDate: asStr(r['תאריך הסרת הנכס']),
 		isActive: status === 'פעיל',
-		raw: r
+		raw: r,
 	};
 }

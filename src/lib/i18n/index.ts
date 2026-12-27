@@ -76,6 +76,18 @@ export interface UiStrings {
 	noOpenRecalls: string;
 	disabledTag: string;
 	noDisabledTag: string;
+	disabledTagActive: string;
+	disabledTagUnavailable: string;
+	disabledTagSection: string;
+	disabledTagStatus: string;
+	disabledTagIssueDate: string;
+	disabledTagType: string;
+	disabledTagStatusActive: string;
+	disabledTagStatusNone: string;
+	disabledTagTypeRegular: string;
+	disabledTagTypeWheelchair: string;
+	disabledTagTypeCode: string;
+	disabledTagOnlyNote: string;
 	offRoadScrapped: string;
 	activeOnRoad: string;
 	ownershipChanges: string;
@@ -173,6 +185,18 @@ const HE: UiStrings = {
 	noOpenRecalls: '0 ריקולים פתוחים',
 	disabledTag: 'תג חניה לנכה',
 	noDisabledTag: 'ללא תג נכה',
+	disabledTagActive: 'תג חניה לנכה פעיל',
+	disabledTagUnavailable: 'תג נכה: לא ניתן לבדוק',
+	disabledTagSection: 'תג חניה לנכה',
+	disabledTagStatus: 'סטטוס',
+	disabledTagIssueDate: 'תאריך הפקת התג',
+	disabledTagType: 'סוג התג',
+	disabledTagStatusActive: 'פעיל',
+	disabledTagStatusNone: 'אין תג',
+	disabledTagTypeRegular: 'רגיל',
+	disabledTagTypeWheelchair: 'כיסא גלגלים',
+	disabledTagTypeCode: 'קוד',
+	disabledTagOnlyNote: 'מספר הרישוי לא נמצא במאגרי הרכב של משרד התחבורה, אך רשום במאגר תגי החניה לנכה.',
 	offRoadScrapped: 'ירד מהכביש / מבוטל',
 	activeOnRoad: 'פעיל בכביש',
 	ownershipChanges: 'ידיים מתועדות',
@@ -264,6 +288,18 @@ const EN: UiStrings = {
 	noOpenRecalls: '0 Open Recalls',
 	disabledTag: 'Disabled Tag',
 	noDisabledTag: 'No Disabled Tag',
+	disabledTagActive: 'Active Disabled Tag',
+	disabledTagUnavailable: 'Disabled Tag: Unavailable',
+	disabledTagSection: 'Disabled Parking Tag',
+	disabledTagStatus: 'Status',
+	disabledTagIssueDate: 'Issue Date',
+	disabledTagType: 'Tag Type',
+	disabledTagStatusActive: 'Active',
+	disabledTagStatusNone: 'None',
+	disabledTagTypeRegular: 'Regular',
+	disabledTagTypeWheelchair: 'Wheelchair',
+	disabledTagTypeCode: 'Code',
+	disabledTagOnlyNote: 'This plate was not found in the Ministry of Transport vehicle registries, but it is registered in the disabled parking tag registry.',
 	offRoadScrapped: 'Off-Road / Cancelled',
 	activeOnRoad: 'Active on Road',
 	ownershipChanges: 'Recorded Owners',
@@ -355,6 +391,18 @@ const AR: UiStrings = {
 	noOpenRecalls: '0 استدعاءات مفتوحة',
 	disabledTag: 'بطاقة موقف لذوي الإعاقة',
 	noDisabledTag: 'بدون بطاقة إعاقة',
+	disabledTagActive: 'بطاقة موقف لذوي الإعاقة سارية',
+	disabledTagUnavailable: 'بطاقة الإعاقة: تعذر التحقق',
+	disabledTagSection: 'بطاقة موقف لذوي الإعاقة',
+	disabledTagStatus: 'الحالة',
+	disabledTagIssueDate: 'تاريخ إصدار البطاقة',
+	disabledTagType: 'نوع البطاقة',
+	disabledTagStatusActive: 'سارية',
+	disabledTagStatusNone: 'لا توجد بطاقة',
+	disabledTagTypeRegular: 'عادي',
+	disabledTagTypeWheelchair: 'كرسي متحرك',
+	disabledTagTypeCode: 'رمز',
+	disabledTagOnlyNote: 'لم يتم العثور على رقم اللوحة في سجلات المركبات التابعة لوزارة المواصلات، لكنه مسجل في سجل بطاقات مواقف ذوي الإعاقة.',
 	offRoadScrapped: 'خارج الخدمة / ملغاة',
 	activeOnRoad: 'نشطة على الطريق',
 	ownershipChanges: 'الملاك المسجلون',
@@ -403,4 +451,16 @@ export const UI_STRINGS: Record<Lang, UiStrings> = { he: HE, en: EN, ar: AR };
 
 export function t(lang: Lang): UiStrings {
 	return UI_STRINGS[lang] ?? HE;
+}
+
+/**
+ * Localized label for a disabled parking tag type code (SUG TAV).
+ * 1 = Regular, 2 = Wheelchair; any other code falls back to "Code <X>".
+ */
+export function disabledTagTypeLabel(code: number | undefined, lang: Lang): string {
+	const s = t(lang);
+	if (code === undefined) return '—';
+	if (code === 1) return s.disabledTagTypeRegular;
+	if (code === 2) return s.disabledTagTypeWheelchair;
+	return `${s.disabledTagTypeCode} ${code}`;
 }

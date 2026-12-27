@@ -11,6 +11,7 @@
 	import PlateBadge from '$lib/components/PlateBadge.svelte';
 	import EnumValue from '$lib/components/EnumValue.svelte';
 	import RawGovDrawer from '$lib/components/RawGovDrawer.svelte';
+	import { disabledTagTypeLabel } from '$lib/i18n';
 
 	let { data } = $props();
 
@@ -60,6 +61,11 @@
 		}
 	});
 
+	// Resolved during SSR by lookupVehicleCore; fall back to the verdict flag for older payloads.
+	const disabledTagStatus = $derived(
+		dossier.disabledTag?.status ?? (dossier.verdict.hasDisabledTag ? 'active' : 'none')
+	);
+
 	const makeKey = $derived(detectMakeKey(dossier.core.make));
 	const colorHex = $derived(motColorToHex(dossier.core.color));
 	const ogTitle = $derived(
@@ -101,7 +107,10 @@
 			ownership: dossier.core.ownership ?? '',
 			test_expiry: dossier.core.testExpiryDate ?? '',
 			open_recalls: dossier.verdict.openRecallsCount,
-			disabled_tag: dossier.verdict.hasDisabledTag ? 'yes' : 'no',
+			disabled_tag:
+				disabledTagStatus === 'active' ? 'yes' : disabledTagStatus === 'unavailable' ? 'unavailable' : 'no',
+			disabled_tag_issue_date: dossier.disabledTag?.issueDate ?? '',
+			disabled_tag_type: dossier.disabledTag?.tagType ?? '',
 			importer_price_nis: dossier.importerPrice?.priceNis ?? ''
 		};
 		downloadTextFile(`vehicle-${dossier.plate}.csv`, toCsv([row], undefined, { bom: true }), 'text/csv;charset=utf-8');
@@ -215,11 +224,15 @@
 						</span>
 					{/if}
 
-					{#if dossier.verdict.hasDisabledTag}
-						<span class="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--info-border)] bg-[var(--info-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--info)]">
-							{langStore.strings.disabledTag}
+					{#if disabledTagStatus === 'active'}
+						<span class="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--info-border)] bg-[var(--info-bg)] px-2.5 py-1 text-[12px] font-semibold text-[var(--info)]">
+							{langStore.strings.disabledTagActive}
 						</span>
-					{:else if !enriching}
+					{:else if disabledTagStatus === 'unavailable'}
+						<span class="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--caution-border)] bg-[var(--caution-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--caution)]">
+							{langStore.strings.disabledTagUnavailable}
+						</span>
+					{:else}
 						<span class="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] text-[var(--text-muted)]">
 							{langStore.strings.noDisabledTag}
 						</span>
@@ -325,6 +338,63 @@
 				</div>
 			</div>
 		</div>
+
+		{#if dossier.disabledTagOnly}
+			<p class="rounded-[8px] border border-[var(--caution-border)] bg-[var(--caution-bg)] px-4 py-3 text-[13px] text-[var(--caution)]">
+				{langStore.strings.disabledTagOnlyNote}
+			</p>
+		{/if}
+
+		<!-- Disabled Parking Tag (MoT registry c8b9f9c8-...), resolved on SSR -->
+		<section
+			aria-labelledby="disabled-tag-heading"
+			class="flex flex-col gap-3 rounded-[10px] border p-4 {disabledTagStatus === 'active'
+				? 'border-[var(--info-border)] bg-[var(--info-bg)]'
+				: 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'}"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h2 id="disabled-tag-heading" class="text-[15px] font-semibold text-[var(--text-primary)]">
+					{langStore.strings.disabledTagSection}
+				</h2>
+				{#if disabledTagStatus === 'active'}
+					<span class="inline-flex items-center rounded-[6px] border border-[var(--info-border)] bg-[var(--bg-canvas)]/50 px-2.5 py-1 text-[12px] font-semibold text-[var(--info)]">
+						{langStore.strings.disabledTagStatusActive}
+					</span>
+				{:else if disabledTagStatus === 'unavailable'}
+					<span class="inline-flex items-center rounded-[6px] border border-[var(--caution-border)] bg-[var(--caution-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--caution)]">
+						{langStore.strings.disabledTagUnavailable}
+					</span>
+				{:else}
+					<span class="inline-flex items-center rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)]">
+						{langStore.strings.disabledTagStatusNone}
+					</span>
+				{/if}
+			</div>
+			<dl class="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3">
+				<div class="flex flex-col gap-1 bg-[var(--bg-surface)] p-3">
+					<dt class="text-[11px] text-[var(--text-muted)]">{langStore.strings.disabledTagStatus}</dt>
+					<dd class="text-[14px] font-semibold {disabledTagStatus === 'active' ? 'text-[var(--info)]' : 'text-[var(--text-primary)]'}">
+						{disabledTagStatus === 'active'
+							? langStore.strings.disabledTagStatusActive
+							: disabledTagStatus === 'unavailable'
+								? langStore.strings.disabledTagUnavailable
+								: langStore.strings.disabledTagStatusNone}
+					</dd>
+				</div>
+				<div class="flex flex-col gap-1 bg-[var(--bg-surface)] p-3">
+					<dt class="text-[11px] text-[var(--text-muted)]">{langStore.strings.disabledTagIssueDate}</dt>
+					<dd class="tabular text-[14px] font-semibold text-[var(--text-primary)]">
+						{dossier.disabledTag?.issueDate ?? '—'}
+					</dd>
+				</div>
+				<div class="flex flex-col gap-1 bg-[var(--bg-surface)] p-3">
+					<dt class="text-[11px] text-[var(--text-muted)]">{langStore.strings.disabledTagType}</dt>
+					<dd class="text-[14px] font-semibold text-[var(--text-primary)]">
+						{disabledTagStatus === 'active' ? disabledTagTypeLabel(dossier.disabledTag?.tagType, langStore.current) : '—'}
+					</dd>
+				</div>
+			</dl>
+		</section>
 
 		<!-- High-Contrast Open Recalls Alert Block -->
 		{#if dossier.recalls.length > 0}
